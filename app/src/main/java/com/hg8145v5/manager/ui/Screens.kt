@@ -171,14 +171,22 @@ fun OnuApp(vm: RouterViewModel = viewModel()) {
 private fun SplashScreen() {
     val tk = tk()
     val a by rememberInfiniteTransition("sp").animateFloat(.94f, 1f, infiniteRepeatable(tween(900), RepeatMode.Reverse), label = "sp")
+    // the heart beats softly next to his name
+    val beat by rememberInfiniteTransition("hb").animateFloat(1f, 1.16f, infiniteRepeatable(tween(620), RepeatMode.Reverse), label = "hb")
     Box(Modifier.fillMaxSize().background(tk.panel), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Box(Modifier.scale(a)) { RouterLogo(84.dp) }
-            Spacer(Modifier.height(22.dp))
-            Text(stringResource(R.string.brand_short), fontFamily = tk.disp, fontWeight = FontWeight.W800, fontSize = 34.sp, color = tk.ink)
-            Spacer(Modifier.height(8.dp))
-            Text("Your router, under control", fontFamily = tk.ui, fontSize = 13.sp, color = tk.ink2)
-            Spacer(Modifier.height(14.dp))
+            Box(Modifier.scale(a)) { RouterLogo(76.dp) }
+            Spacer(Modifier.height(26.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Petronius", fontFamily = tk.disp, fontWeight = FontWeight.W800, fontSize = 42.sp, color = tk.ink)
+                Spacer(Modifier.width(10.dp))
+                Icon(Icons.Filled.Favorite, contentDescription = null, tint = Color(0xFFE5484D),
+                    modifier = Modifier.size(30.dp).scale(beat))
+            }
+            Spacer(Modifier.height(10.dp))
+            Text(stringResource(R.string.brand_short), fontFamily = tk.ui, fontWeight = FontWeight.W600,
+                fontSize = 13.sp, color = tk.ink2)
+            Spacer(Modifier.height(16.dp))
             VersionTag(tk, size = 12.sp)
         }
     }
