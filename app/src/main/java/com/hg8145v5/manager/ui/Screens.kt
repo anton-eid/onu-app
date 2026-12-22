@@ -1589,6 +1589,66 @@ private fun ColumnScope.DeviceBody(vm: RouterViewModel, d: Device, setSheet: (Sh
     }
     Spacer(Modifier.height(16.dp))
 
+    // ---- per-device time budget: N hours connected per rolling 24 h ----
+    val budget = vm.deviceLimits[macKey] ?: 0
+    val usedSec = vm.deviceUsage[macKey] ?: 0L
+    val usedMin = (usedSec / 60L).toInt()
+    val cutNow = vm.limitBlocked.contains(macKey) || (budget > 0 && usedSec >= budget * 3600L)
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(s("Hours per 24 h", "ساعات في اليوم"),
+            fontFamily = tk.ui, fontWeight = FontWeight.W600, fontSize = 13.sp, color = tk.ink,
+            modifier = Modifier.weight(1f))
+        Text(
+            if (budget <= 0) s("No limit", "بلا حد")
+            else "$usedMin / ${budget * 60} " + s("min", "دقيقة"),
+            fontFamily = tk.mono, fontSize = 11.sp, color = if (cutNow) tk.bad else tk.ink2
+        )
+    }
+    Spacer(Modifier.height(8.dp))
+    listOf(listOf(0, 1, 2, 3), listOf(4, 6, 8, 12)).forEach { row ->
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            row.forEach { h ->
+                SpeedChip(if (h == 0) s("Off", "مقفول") else "${h}h", selected = budget == h,
+                    m = Modifier.weight(1f)) { vm.setDeviceLimit(d.mac, h) }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+    }
+    Text(
+        if (cutNow) s("Limit reached — its internet is cut until time frees up.",
+                      "خلص الوقت — النت مقطوع لحد ما الوقت يرجع.")
+        else s("Counts the time the device stays connected. At the limit its internet is cut and it stays on the Wi-Fi.",
+               "بيعد الوقت اللي الجهاز فاضل متصل. لما يوصل للحد، النت بيتقطع والجهاز يفضل على الواي فاي."),
+        fontFamily = tk.ui, fontSize = 11.sp, color = if (cutNow) tk.bad else tk.ink3
+    )
+    if (budget > 0) {
+        Spacer(Modifier.height(12.dp))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(s("Keep counting in the background", "يفضل يعد في الخلفية"),
+                    fontFamily = tk.ui, fontWeight = FontWeight.W600, fontSize = 12.5.sp, color = tk.ink)
+                Text(
+                    if (vm.watchOn) s("On — counting and blocking keep working with the app closed.",
+                                      "شغال — العد والقطع مستمر والتطبيق مقفول.")
+                    else s("Off — nothing is counted while the app is closed.",
+                           "مقفول — مفيش عد والتطبيق مقفول."),
+                    fontFamily = tk.ui, fontSize = 11.sp, color = if (vm.watchOn) tk.good else tk.ink3)
+            }
+            GhostButton(if (vm.watchOn) s("Turn off", "قفل") else s("Turn on", "شغّل"),
+                Modifier.width(104.dp)) {
+                if (vm.watchOn) vm.setWatch(false)
+                else setSheet(Confirm(
+                    s("Keep the hours running?", "نسيب العد شغال؟"),
+                    s("Android may stop the app once you close it, and then the hours stop counting and the block never lands. Allow Petro Router to run in the background so the limit still cuts the device on its own.",
+                      "أندرويد ممكن يوقف التطبيق لما تقفله، وساعتها العد يوقف والجهاز مش هيتقطع. اسمح لبيترو راوتر يشتغل في الخلفية عشان الحد ينفذ لوحده."),
+                    emptyList(),
+                    s("Turn on", "شغّل"), false
+                ) { vm.setWatch(true); vm.askBatteryExemption() })
+            }
+        }
+    }
+    Spacer(Modifier.height(16.dp))
+
     var editingName by remember(macKey) { mutableStateOf(false) }
     var draft by remember(macKey) { mutableStateOf(alias ?: "") }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
