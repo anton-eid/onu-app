@@ -11,6 +11,8 @@ import androidx.lifecycle.viewModelScope
 import com.hg8145v5.manager.BuildConfig
 import com.hg8145v5.manager.data.CredStore
 import com.hg8145v5.manager.data.Creds
+import com.hg8145v5.manager.data.LimitService
+import com.hg8145v5.manager.data.LimitStore
 import com.hg8145v5.manager.net.AppRelease
 import com.hg8145v5.manager.net.Bloom
 import com.hg8145v5.manager.net.DevStat
@@ -27,6 +29,8 @@ import com.hg8145v5.manager.net.WlanRadio
 import com.hg8145v5.manager.net.WriteResult
 import com.hg8145v5.manager.net.UpdateCheck
 import android.content.Intent
+import android.os.Build
+import android.provider.Settings
 import android.net.Uri
 import androidx.core.content.FileProvider
 import java.io.File
@@ -50,6 +54,7 @@ data class WifiRadio(
 class RouterViewModel(app: Application) : AndroidViewModel(app) {
 
     private val store = CredStore(app)
+    private val limitStore = LimitStore(app)
     private var api = RouterApi()
     var routerHost by mutableStateOf("")
     var routerModel by mutableStateOf("")
@@ -66,6 +71,16 @@ class RouterViewModel(app: Application) : AndroidViewModel(app) {
 
     val devices = mutableStateListOf<Device>()
     var deviceCount by mutableStateOf(0); private set
+
+    // ---- per-device time budgets (hours connected per rolling 24 h) ----
+    /** MAC(upper) -> hours allowed per 24 h (absent = no limit). */
+    var deviceLimits by mutableStateOf<Map<String, Int>>(emptyMap()); private set
+    /** MAC(upper) -> seconds counted in the last 24 h. */
+    var deviceUsage by mutableStateOf<Map<String, Long>>(emptyMap()); private set
+    /** MACs the app itself blocked because their budget ran out. */
+    var limitBlocked by mutableStateOf<Set<String>>(emptySet()); private set
+    /** true while the foreground service keeps counting with the app closed. */
+    var watchOn by mutableStateOf(false); private set
     val speedLabel = mutableStateMapOf<String, String>()   // mac(upper) -> "5"/"10"/"20"/"Max"
     val deviceAlias = mutableStateMapOf<String, String>()  // mac(upper) -> user's custom name (app-only)
 
@@ -134,6 +149,15 @@ class RouterViewModel(app: Application) : AndroidViewModel(app) {
         decodeDevices(store.deviceCache).takeIf { it.isNotEmpty() }?.let {
             devices.addAll(it); deviceCount = it.count { d -> d.online }
         }
+
+        // restore the per-device time budgets and the usage counted so far
+        deviceLimits = limitStore.budgets()
+        deviceUsage = deviceLimits.keys.associateWith { limitStore.usedSeconds(it) }
+        limitBlocked = deviceLimits.keys.filter { limitStore.isOurs(it) }.toSet()
+
+        // if background watching was left on, bring the service back up with the app
+        watchOn = limitStore.watch
+        if (watchOn) runCatching { startWatchService() }
     }
 
     fun toggleLang() { lang = if (lang == "ar") "en" else "ar"; store.lang = lang }
@@ -248,7 +272,7 @@ class RouterViewModel(app: Application) : AndroidViewModel(app) {
         lastStatsFetch = now
         viewModelScope.launch {
             runCatching { withSession { api.deviceStats() } }
-                .onSuccess { if (it.isNotEmpty()) devStats = it }
+                .onSuccess { if (it.isNotEmpty()) { devStats = it; tickLimits(it) } }
                 .onFailure { lastStatsFetch = 0L }      // let the next beat retry
         }
     }
@@ -337,6 +361,127 @@ class RouterViewModel(app: Application) : AndroidViewModel(app) {
                     .onFailure { updateMsg = t("Could not open installer", "تعذّر فتح المثبّت") }
             }
         }
+    }
+
+    // ---- per-device time budgets: count, then enforce ----
+    /** Set (or clear, with hours = 0) how long a device may stay connected per 24 h. */
+    fun setDeviceLimit(mac: String, hours: Int) {
+        val key = mac.uppercase()
+        limitStore.setBudget(key, hours)
+        if (hours <= 0) { limitStore.setOurs(key, false); limitBlocked = limitBlocked - key }
+        deviceLimits = limitStore.budgets()
+        deviceUsage = deviceUsage + (key to limitStore.usedSeconds(key))
+        viewModelScope.launch { enforceLimits() }
+    }
+
+    /** Turn the always-on watcher on or off (it is what enforces budgets with the app closed). */
+    fun setWatch(on: Boolean) {
+        limitStore.watch = on
+        watchOn = on
+        val ctx = getApplication<Application>()
+        runCatching {
+            if (on) startWatchService()
+            else ctx.stopService(Intent(ctx, LimitService::class.java))
+        }
+    }
+
+    private fun startWatchService() {
+        val ctx = getApplication<Application>()
+        val i = Intent(ctx, LimitService::class.java)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) ctx.startForegroundService(i)
+        else ctx.startService(i)
+    }
+
+    /**
+     * Ask Android once to leave the app alone in the background. Without this many phones freeze
+     * the watcher and the block never lands, so the app explains it before opening the dialog.
+     */
+    fun askBatteryExemption() {
+        if (limitStore.askedBattery) return
+        limitStore.askedBattery = true
+        val ctx = getApplication<Application>()
+        runCatching {
+            ctx.startActivity(
+                Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    android.net.Uri.parse("package:" + ctx.packageName))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        }
+    }
+
+    /** Forget the time counted for a device (used when a parent gives it a fresh start). */
+    fun clearDeviceUsage(mac: String) {
+        val key = mac.uppercase()
+        limitStore.resetUsage(key)
+        deviceUsage = deviceUsage + (key to 0L)
+        viewModelScope.launch { enforceLimits() }
+    }
+
+    /**
+     * Add the connected time the router itself counted since the last poll, then enforce.
+     * The router reports "connected for N minutes" per device (DevStat.onlineMinutes), so a gap
+     * where the app was closed — or the phone was off — is added in full on the next poll, and a
+     * reconnect (that counter back to 0) is never counted twice.
+     */
+    private fun tickLimits(stats: Map<String, DevStat>) {
+        if (limitStore.budgets().isEmpty()) return
+        var touched = false
+        val next = HashMap<String, Long>()
+        for ((mac, st) in stats) {
+            val key = mac.uppercase()
+            if (st.online) {
+                val now = st.onlineMinutes
+                val prev = limitStore.lastRouterMinutes(key)
+                if (prev != null && now > prev) {
+                    limitStore.addSeconds(key, (now - prev).toLong() * 60L)
+                    touched = true
+                }
+                if (prev == null || now != prev) limitStore.setRouterMinutes(key, now)
+            }
+            next[key] = limitStore.usedSeconds(key)
+        }
+        if (touched || next != deviceUsage) deviceUsage = deviceUsage + next
+        viewModelScope.launch { enforceLimits() }
+    }
+
+    /** Block every device that used up its budget, and lift the blocks a rolled window has freed. */
+    private suspend fun enforceLimits() {
+        val budgets = limitStore.budgets()
+        if (budgets.isEmpty()) return
+        for ((mac, hours) in budgets) {
+            val over = limitStore.usedSeconds(mac) >= hours * 3600L
+            val ours = limitStore.isOurs(mac)
+            if (over == ours) continue
+            val done = runCatching { withSession { setLimitBlock(mac, over) } }.getOrDefault(false)
+            if (done) {
+                limitStore.setOurs(mac, over)
+                limitBlocked = if (over) limitBlocked + mac else limitBlocked - mac
+            }
+        }
+        runCatching { withSession { api.macFilterList() } }.getOrNull()?.let { l ->
+            val fresh = l.associate { it.mac to it.domain }
+            if (fresh != blocked.toMap()) { blocked.clear(); fresh.forEach { (m, dom) -> blocked[m] = dom } }
+        }
+    }
+
+    /**
+     * Add or remove the router MAC-filter entry that carries a budget block. The entry is named
+     * [LIMIT_ALIAS] so the app can tell its own blocks from ones the user made in the router.
+     * A MAC filter cuts the device's internet and leaves it associated with the Wi-Fi.
+     */
+    private fun setLimitBlock(mac: String, block: Boolean): Boolean {
+        val key = mac.uppercase()
+        val mine = api.macFilterList().firstOrNull { it.mac == key && it.alias.equals(LimitStore.LIMIT_ALIAS, true) }
+        if (block) {
+            if (mine != null) return true
+            if (api.macFilterIsWhitelist()) return false
+            api.htmlWrite("set.cgi", "InternetGatewayDevice.X_HW_Security", MAC_PAGE,
+                mapOf("x.MacFilterRight" to "1"))
+            val r = api.htmlWrite("add.cgi", "InternetGatewayDevice.X_HW_Security.MacFilter", MAC_PAGE,
+                mapOf("x.SourceMACAddress" to key, "x.DeviceAlias" to LimitStore.LIMIT_ALIAS))
+            return r is WriteResult.Success
+        }
+        return mine == null || api.delMacFilter(mine.domain) is WriteResult.Success
     }
 
     // ---- instant control ----
