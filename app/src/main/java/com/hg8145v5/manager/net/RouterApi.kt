@@ -46,7 +46,8 @@ data class DevStat(
     val rssiDbm: Int?,        // null when offline / wired
     val rateMbps: Int?,       // negotiated PHY rate
     val onlineMinutes: Int,   // how long it has been connected
-    val port: String          // SSID1 / SSID5 / LAN…
+    val port: String,         // SSID1 / SSID5 / LAN…
+    val online: Boolean = true // the router's own Online/Offline flag for this row
 ) {
     val band: String get() = when {
         port.equals("SSID5", true) -> "5G"
@@ -256,7 +257,7 @@ class RouterApi(
                 val mi = p.getOrNull(1)?.trim()?.toIntOrNull() ?: 0
                 h * 60 + mi
             }
-            out[mac] = DevStat(mac, rssi, rate, dur, a[3])   // the page repeats the array; last wins
+            out[mac] = DevStat(mac, rssi, rate, dur, a[3], online)   // the page repeats the array; last wins
         }
         return out
     }
