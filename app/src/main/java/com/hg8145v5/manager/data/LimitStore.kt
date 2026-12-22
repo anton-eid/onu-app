@@ -103,6 +103,15 @@ class LimitStore(context: Context) {
     }
 
     // ---- blocks this app created ----
+    // ---- background watching toggle ----
+    var watch: Boolean
+        get() = p.getBoolean("watch", false)
+        set(v) { p.edit().putBoolean("watch", v).apply() }
+
+    var askedBattery: Boolean
+        get() = p.getBoolean("asked_battery", false)
+        set(v) { p.edit().putBoolean("asked_battery", v).apply() }
+
     @Synchronized
     fun isOurs(mac: String): Boolean = section(read(), "ours").optBoolean(mac, false)
 
@@ -113,5 +122,10 @@ class LimitStore(context: Context) {
         if (ours) s.put(mac, true) else s.remove(mac)
         o.put("ours", s)
         write(o)
+    }
+
+    companion object {
+        /** alias the router's MAC-filter entry carries when a time budget created it */
+        const val LIMIT_ALIAS = "Petro limit"
     }
 }
