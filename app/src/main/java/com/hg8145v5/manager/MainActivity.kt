@@ -9,6 +9,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.hg8145v5.manager.data.LimitService
 import com.hg8145v5.manager.ui.OnuApp
 import com.hg8145v5.manager.ui.OnuTheme
 import com.hg8145v5.manager.vm.RouterViewModel
@@ -16,6 +17,13 @@ import com.hg8145v5.manager.vm.RouterViewModel
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Android 13+: the background watcher's notification needs one OK from the user.
+        if (android.os.Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 71)
+        }
         enableEdgeToEdge()
         setContent {
             val vm: RouterViewModel = viewModel()
@@ -31,5 +39,16 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    /** The watcher stands down while the app is on screen — it polls the router itself then. */
+    override fun onResume() {
+        super.onResume()
+        LimitService.appVisible = true
+    }
+
+    override fun onPause() {
+        LimitService.appVisible = false
+        super.onPause()
     }
 }
