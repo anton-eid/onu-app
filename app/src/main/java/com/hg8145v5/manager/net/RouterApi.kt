@@ -195,6 +195,19 @@ class RouterApi(
 
     // ---- reads ----
     /** GET a session page; throws SessionExpired if the 588-byte "Waiting" page / 403 comes back. */
+    /** Status, final URL and body of a page: what the router check screen shows. */
+    fun getPageInfo(path: String): PageInfo {
+        val url = if (path.startsWith("http")) path else base + "/" + path.trimStart('/')
+        val req = Request.Builder().url(url)
+            .header("Cookie", sessionCookie ?: throw SessionExpired())
+            .get().build()
+        client.newCall(req).execute().use { resp ->
+            return PageInfo(resp.code, resp.request.url.toString(), resp.body?.string().orEmpty())
+        }
+    }
+
+    data class PageInfo(val code: Int, val url: String, val body: String)
+
     fun getPage(path: String): String {
         val req = Request.Builder().url("$base/$path")
             .header("Cookie", sessionCookie ?: throw SessionExpired())
