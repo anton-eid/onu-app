@@ -12,6 +12,7 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <application
+        android:name=".web.PetroApp"
         android:allowBackup="true"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
@@ -47,6 +48,7 @@
 
         <activity
             android:name=".web.RouterWebHomeActivity"
+            android:theme="@style/Theme.Onu"
             android:exported="true"
             android:label="@string/app_name"
             android:configChanges="orientation|screenSize|keyboardHidden|locale|layoutDirection">
@@ -58,11 +60,13 @@
 
         <activity
             android:name=".web.RouterDiagActivity"
+            android:theme="@style/Theme.Onu"
             android:exported="false"
             android:configChanges="orientation|screenSize|keyboardHidden|locale|layoutDirection" />
 
         <activity
             android:name=".web.RouterPageActivity"
+            android:theme="@style/Theme.Onu"
             android:exported="false"
             android:configChanges="orientation|screenSize|keyboardHidden|locale|layoutDirection" />
 

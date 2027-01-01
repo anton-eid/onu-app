@@ -1,13 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  The router uses a self-signed certificate on 192.168.100.1.
-  OkHttp is configured (in net/RouterApi.kt) to trust it explicitly for this host.
-  This config additionally permits cleartext to the router (port 80 redirects to 443)
-  and trusts user-added CAs, so the connection works on all API levels.
+  A home router answers on a private address over plain http and presents a self-signed
+  certificate. Cleartext is therefore allowed here: without it every request and every WebView
+  page fails, which is exactly the blank screen we saw.
 -->
 <network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="user" />
+        </trust-anchors>
+    </base-config>
     <domain-config cleartextTrafficPermitted="true">
-        <domain includeSubdomains="false">192.168.100.1</domain>
+        <domain includeSubdomains="true">192.168.100.1</domain>
+        <domain includeSubdomains="true">192.168.1.1</domain>
+        <domain includeSubdomains="true">192.168.0.1</domain>
         <trust-anchors>
             <certificates src="system" />
             <certificates src="user" />

@@ -29,7 +29,65 @@ class RouterWebHomeActivity : Activity() {
     override fun onCreate(saved: Bundle?) {
         super.onCreate(saved)
         store = WebStore(this)
-        build()
+        try {
+            build()
+        } catch (e: Throwable) {
+            showFailure("Could not draw the home screen", e)
+        }
+    }
+
+    /** Nothing is ever a blank screen: the failure and the trace go on the screen itself. */
+    private fun showFailure(what: String, e: Throwable) {
+        val page = ScrollView(this)
+        page.setBackgroundColor(Color.parseColor("#181D25"))
+        val col = LinearLayout(this)
+        col.orientation = LinearLayout.VERTICAL
+        col.setPadding(28, 40, 28, 40)
+        page.addView(col)
+
+        val head = TextView(this)
+        head.text = what
+        head.setTextColor(Color.parseColor("#FF6B6B"))
+        head.textSize = 20f
+        col.addView(head)
+
+        val body = TextView(this)
+        body.text = e.stackTraceToString()
+        body.setTextIsSelectable(true)
+        body.setTextColor(Color.WHITE)
+        body.textSize = 11f
+        body.setPadding(0, 12, 0, 20)
+        col.addView(body)
+
+        val retry = Button(this)
+        retry.text = "Retry"
+        retry.setOnClickListener { recreate() }
+        col.addView(retry)
+        setContentView(page)
+    }
+
+    /** A crash from a previous open, shown at the top so it cannot hide. */
+    private fun showLastCrash(col: LinearLayout) {
+        val sp = getSharedPreferences("crash", MODE_PRIVATE)
+        val trace = sp.getString("last", null) ?: return
+        val head = TextView(this)
+        head.text = "The last time the app opened it stopped with this:"
+        head.setTextColor(Color.parseColor("#FF6B6B"))
+        head.textSize = 13f
+        col.addView(head)
+        val body = TextView(this)
+        body.text = trace
+        body.setTextIsSelectable(true)
+        body.setTextColor(Color.parseColor("#ECEFF3"))
+        body.textSize = 10f
+        col.addView(body)
+        val clear = Button(this)
+        clear.text = "Clear this"
+        clear.setOnClickListener {
+            sp.edit().remove("last").apply()
+            recreate()
+        }
+        col.addView(clear)
     }
 
     private fun build() {
@@ -52,6 +110,8 @@ class RouterWebHomeActivity : Activity() {
         sub.textSize = 13f
         sub.setPadding(0, 6, 0, 22)
         col.addView(sub)
+
+        showLastCrash(col)
 
         if (!store.hasLogin()) {
             loginForm(col)
