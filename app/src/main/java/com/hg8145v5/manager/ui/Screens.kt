@@ -59,6 +59,7 @@ import com.hg8145v5.manager.vm.Conn
 import com.hg8145v5.manager.vm.RouterViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /* sheet models */
@@ -297,6 +298,7 @@ private fun MainScaffold(vm: RouterViewModel, setSheet: (Sheet?) -> Unit) {
                         "devices" -> s("Devices", "الأجهزة"); "protect" -> s("Settings", "الإعدادات")
                         "more" -> s("More", "المزيد"); "tips" -> s("Suggestions", "نصائح")
                         "speed" -> s("Browsing check", "فحص التصفح")
+                        "macfilter" -> s("Router block list", "قائمة الحجب")
                         else -> s("Home", "الرئيسية")
                     }, fontFamily = tk.ui, fontWeight = FontWeight.W700, fontSize = 19.sp, color = tk.ink
                 )
@@ -309,6 +311,7 @@ private fun MainScaffold(vm: RouterViewModel, setSheet: (Sheet?) -> Unit) {
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when (vm.screen) {
                 "devices" -> DevicesScreen(vm, setSheet)
+                "macfilter" -> MacFilterScreen(vm)
                 "protect" -> ProtectionScreen(vm, setSheet)
                 "more" -> MoreScreen(vm, setSheet)
                 "tips" -> TipsScreen(vm)
@@ -888,6 +891,11 @@ private fun DevicesScreen(vm: RouterViewModel, setSheet: (Sheet?) -> Unit) {
         .sortedWith(compareBy({ (vm.deviceAlias[it.mac.uppercase()] ?: it.name).lowercase() }))
 
     LazyColumn(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        item {
+            Button(onClick = { vm.screen = "macfilter" }, modifier = Modifier.fillMaxWidth()) {
+                Text(s("Router block list", "قائمة الحجب في الراوتر"))
+            }
+        }
         item {
             SectionHeader(s("Connected devices", "الأجهزة المتصلة")) {
                 Badge("${vm.deviceCount} " + s("online", "متصل"), tk.accent, tk.accentSoft)
@@ -2208,4 +2216,140 @@ private fun ColumnScope.GuestBody(vm: RouterViewModel, setSheet: (Sheet?) -> Uni
     val tk = tk()
     Switch(checked = checked, onCheckedChange = onCheckedChange, colors = swColors(tk),
         modifier = Modifier.scale(.82f))
+}
+
+/* ============ ROUTER MAC FILTER (added on top of everything build-5 had) ============ */
+@Composable
+private fun MacFilterScreen(vm: RouterViewModel) {
+    val tk = tk()
+    fun s(en: String, ar: String) = tr(vm.lang, en, ar)
+    var enabled by remember { mutableStateOf(false) }
+    var whitelist by remember { mutableStateOf(false) }
+    var rows by remember { mutableStateOf(listOf<Array<String>>()) }
+    var note by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    fun wifiMac(): String? = runCatching {
+        java.net.NetworkInterface.getNetworkInterfaces().toList()
+            .firstOrNull { it.name.equals("wlan0", true) }
+            ?.hardwareAddress?.joinToString(":") { String.format("%02x", it) }
+    }.getOrNull()
+
+    suspend fun load() {
+        val creds = com.hg8145v5.manager.data.CredStore(ctx).load()
+        if (creds == null) { note = s("No saved router login.", "لا يوجد دخول محفوظ للراوتر."); return }
+        withContext(Dispatchers.IO) {
+            val api = com.hg8145v5.manager.net.RouterApi(creds.ip, creds.user, creds.pass)
+            runCatching { api.login() }
+            val body = runCatching { api.getPage("html/bbsp/macfilter/macfilter.asp") }.getOrElse {
+                withContext(Dispatchers.Main) { note = s("Could not read the filter page.", "تعذّر قراءة صفحة الفلتر.") }
+                return@withContext
+            }
+            val en = Regex("""enableFilter\s*=\s*['"]?1""").containsMatchIn(body)
+            val wl = Regex("""(?:^|[^\w])Mode\s*=\s*['"]?1""").containsMatchIn(body)
+            val found = LinkedHashMap<String, Array<String>>()
+            for (m in Regex("""(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}""").findAll(body)) {
+                val mac = m.value.lowercase()
+                if (found.containsKey(mac)) continue
+                val before = body.substring(maxOf(0, m.range.first - 600), m.range.first)
+                val idx = Regex("""value\s*=\s*["'](\d+)["']""").findAll(before).lastOrNull()?.groupValues?.get(1) ?: ""
+                found[mac] = arrayOf(idx, mac, "")
+            }
+            withContext(Dispatchers.Main) {
+                enabled = en; whitelist = wl; rows = found.values.toList()
+                note = if (!en) s("The filter is off, so nothing is blocked.", "الفلتر مغلق، لا شيء محجوب.")
+                else if (whitelist) s("Whitelist: only listed devices get internet.", "القائمة البيضاء: المسجّل فقط يصل للإنترنت.")
+                else if (rows.isEmpty()) s("Blacklist with an empty list: nothing is blocked right now.", "القائمة السوداء وفارغة: لا شيء محجوب الآن.")
+                else s("Blacklist: the listed devices have no internet.", "القائمة السوداء: المسجّل بلا إنترنت.")
+            }
+        }
+    }
+
+    fun write(cgi: String, node: String, params: Map<String, String>) {
+        busy = true
+        scope.launch {
+            val creds = com.hg8145v5.manager.data.CredStore(ctx).load()
+            if (creds == null) { busy = false; return@launch }
+            withContext(Dispatchers.IO) {
+                val api = com.hg8145v5.manager.net.RouterApi(creds.ip, creds.user, creds.pass)
+                runCatching { api.login() }
+                val r = runCatching {
+                    api.htmlWrite(cgi, node, "html/bbsp/macfilter/macfilter.asp", params)
+                }
+                withContext(Dispatchers.Main) {
+                    note = r.fold(
+                        { when (it) {
+                            is com.hg8145v5.manager.net.WriteResult.Success -> s("The router saved it.", "حفظه الراوتر.")
+                            is com.hg8145v5.manager.net.WriteResult.Denied -> s("The router refused it.", "رفضه الراوتر.")
+                            else -> s("The router did not take it.", "لم يقبله الراوتر.")
+                        } },
+                        { s("Failed: ", "فشل: ") + (it.message ?: "") }
+                    )
+                    busy = false
+                }
+            }
+            load()
+        }
+    }
+
+    LaunchedEffect(Unit) { load() }
+
+    LazyColumn(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        item {
+            Text(s("Router block list", "قائمة الحجب في الراوتر"), fontFamily = tk.ui,
+                fontWeight = FontWeight.W700, fontSize = 20.sp, color = tk.ink)
+            Text(note, fontFamily = tk.ui, fontSize = 13.sp, color = tk.ink2, modifier = Modifier.padding(top = 6.dp))
+            if (busy) Text(s("Working…", "جارٍ…"), fontFamily = tk.ui, fontSize = 12.sp, color = tk.accent)
+        }
+        item {
+            Card(colors = CardDefaults.cardColors(containerColor = tk.panel), modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp)) {
+                    Text(s("Filter mode", "وضع الفلتر"), fontFamily = tk.ui, fontWeight = FontWeight.W700, fontSize = 15.sp, color = tk.ink)
+                    Text(
+                        if (whitelist) s("Whitelist — everything not listed is cut off.", "قائمة بيضاء — كل غير مسجّل مقطوع.")
+                        else s("Blacklist — only the listed devices are blocked.", "قائمة سوداء — المسجّل فقط محجوب."),
+                        fontFamily = tk.ui, fontSize = 12.sp, color = tk.ink2, modifier = Modifier.padding(top = 4.dp)
+                    )
+                    Button(onClick = {
+                        val toWl = !whitelist
+                        if (toWl && rows.isEmpty()) {
+                            note = s("Refused: an empty whitelist would cut the whole house off.",
+                                "مرفوض: قائمة بيضاء فارغة تقطع الإنترنت عن البيت كله.")
+                        } else {
+                            val p = HashMap<String, String>()
+                            p["x.MacFilterPolicy"] = if (toWl) "1" else "0"
+                            if (toWl) wifiMac()?.let { p["x.ClientMAC"] = it }
+                            write("set.cgi", "InternetGatewayDevice.X_HW_Security", p)
+                        }
+                    }, modifier = Modifier.padding(top = 10.dp)) {
+                        Text(if (whitelist) s("Switch to blacklist", "التحويل لقائمة سوداء")
+                             else s("Switch to whitelist", "التحويل لقائمة بيضاء"))
+                    }
+                }
+            }
+        }
+        item {
+            Text(s("On the router's list", "المسجّل في الراوتر"), fontFamily = tk.ui,
+                fontWeight = FontWeight.W700, fontSize = 15.sp, color = tk.ink)
+        }
+        if (rows.isEmpty()) {
+            item { Text(s("Nothing on the list.", "لا شيء في القائمة."), fontFamily = tk.ui, fontSize = 13.sp, color = tk.ink3) }
+        }
+        items(rows.size) { i ->
+            val r = rows[i]
+            Card(colors = CardDefaults.cardColors(containerColor = tk.panel), modifier = Modifier.fillMaxWidth()) {
+                Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(r[1], fontFamily = tk.mono, fontSize = 14.sp, color = tk.ink)
+                        Text(s("on the filter list", "في قائمة الفلتر"), fontFamily = tk.ui, fontSize = 11.sp, color = tk.ink3)
+                    }
+                    Button(onClick = {
+                        if (r[0].isEmpty()) note = s("Cannot remove this one safely here.", "لا يمكن حذفه بأمان من هنا.")
+                        else write("del.cgi", "InternetGatewayDevice.X_HW_Security.MacFilter", mapOf(r[0] to ""))
+                    }) { Text(s("Remove", "حذف")) }
+                }
+            }
+        }
+    }
 }

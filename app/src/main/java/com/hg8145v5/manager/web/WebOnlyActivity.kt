@@ -36,6 +36,8 @@ class WebOnlyActivity : Activity() {
     private var whitelist = false
     private var rows: List<Row> = emptyList()
     private var status = ""
+    private var live: Map<String, Boolean> = emptyMap()
+    private var liveKnown = false
 
     data class Row(val index: String, val mac: String, val alias: String)
 
@@ -88,6 +90,11 @@ class WebOnlyActivity : Activity() {
                 found[mac] = Row(idx, mac, "")
             }
             rows = found.values.toList()
+            // The router's own device list tells us who is on the network right now. If it does not
+            // answer - this firmware 404s one of the sub-requests - we say so instead of guessing.
+            val devicesNow = runCatching { api.getDevices() }
+            liveKnown = devicesNow.isSuccess
+            live = devicesNow.getOrDefault(emptyList()).associate { it.mac.lowercase() to it.online }
             runOnUiThread { render("") }
         }
     }
@@ -106,9 +113,11 @@ class WebOnlyActivity : Activity() {
         val mode = when {
             !enabled -> "The MAC filter is off, so nothing on this list is blocked."
             whitelist -> "Whitelist: only the devices on this list get internet. Everything else is cut off."
-            else -> "Blacklist: the devices on this list have no internet. Everything else works."
+            rows.isEmpty() -> "The filter is on, in blacklist mode, and the list is empty - so nothing is blocked right now."
+            else -> "Blacklist: the " + rows.size + " devices on this list have no internet. Everything else works."
         }
-        line(mode, "#A8B0BB", 13f)
+        line(mode, if (enabled && !whitelist && rows.isEmpty()) "#FFD479" else "#A8B0BB", 13f)
+        if (!liveKnown) line("The router did not return its device list, so who is online is unknown here.", "#FFD479", 12f)
 
         val flip = if (whitelist) "Switch to blacklist" else "Switch to whitelist"
         val b = button(flip)
@@ -135,8 +144,14 @@ class WebOnlyActivity : Activity() {
             lp.bottomMargin = 8
             row.layoutParams = lp
 
+            val where = when {
+                !liveKnown -> ""
+                live[mac] == true -> "   ·   on the network"
+                live.containsKey(mac) -> "   ·   off the network"
+                else -> "   ·   not on the network now"
+            }
             val label = TextView(this)
-            label.text = d.first + "\n" + mac + "   ·   " + (if (blocked) "no internet" else "allowed")
+            label.text = d.first + "\n" + mac + "   ·   " + (if (blocked) "no internet" else "allowed") + where
             label.setTextColor(if (blocked) Color.parseColor("#FF9A9A") else Color.parseColor("#ECEFF3"))
             label.textSize = 13f
             label.setPadding(0, 10, 0, 10)
