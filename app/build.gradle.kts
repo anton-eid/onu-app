@@ -22,8 +22,8 @@ android {
         applicationId = "com.hg8145v5.manager"
         minSdk = 24
         targetSdk = 34
-        versionCode = 23
-        versionName = "1.2.1"
+        versionCode = 24
+        versionName = "1.3.0"
         vectorDrawables { useSupportLibrary = true }
         // auto-update source (GitHub Releases latest). Works for a PUBLIC repo without any
         // token; leave empty to disable. The release "name" must carry " (code N)".
