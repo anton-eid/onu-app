@@ -147,6 +147,12 @@ class RouterWebHomeActivity : Activity() {
         }
         col.addView(change)
 
+        val diag = button("فحص الراوتر   ·   Router check", true)
+        diag.setOnClickListener {
+            startActivity(Intent(this, RouterDiagActivity::class.java))
+        }
+        col.addView(diag)
+
         val old = button("More router tools (the older screens)", false)
         old.setOnClickListener {
             startActivity(Intent(this, Class.forName("com.hg8145v5.manager.MainActivity")))
